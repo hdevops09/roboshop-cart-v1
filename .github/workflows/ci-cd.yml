@@ -13,10 +13,24 @@ env:
   AWS_REGION: us-east-1
   ECR_REGISTRY: 241227969816.dkr.ecr.us-east-1.amazonaws.com
   ECR_REPOSITORY: cart
-  IMAGE_TAG: ${{ github.sha }}
 
 jobs:
-  ci-cd:
+  compile:
+    runs-on: [self-hosted, roboshop]
+    steps:
+      - name: Check out Cart application code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+  unit-tests:
+    needs: compile
     runs-on: [self-hosted, roboshop]
     steps:
       - name: Check out Cart application code
@@ -38,33 +52,102 @@ jobs:
             echo "No unit tests are defined in package.json. Skipping unit tests."
           fi
 
+  build-docker-image:
+    needs: unit-tests
+    runs-on: [self-hosted, roboshop]
+    outputs:
+      image_tag: ${{ steps.build.outputs.image_tag }}
+      image_uri: ${{ steps.build.outputs.image_uri }}
+    steps:
+      - name: Check out Cart application code
+        uses: actions/checkout@v4
+
       - name: Build Cart Docker image
+        id: build
         run: |
-          docker build \
-            -t "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}" \
-            -f Dockerfile \
-            .
+          IMAGE_TAG="${GITHUB_SHA}"
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker build -t "${IMAGE_URI}" -f Dockerfile .
+          docker save -o cart-image.tar "${IMAGE_URI}"
+          echo "image_tag=${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "image_uri=${IMAGE_URI}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cart-docker-image
+          path: cart-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  push-docker-image:
+    needs: build-docker-image
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, roboshop]
+    outputs:
+      image_tag: ${{ needs.build-docker-image.outputs.image_tag }}
+      image_uri: ${{ needs.build-docker-image.outputs.image_uri }}
+    steps:
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cart-docker-image
+
+      - name: Load Docker image
+        run: docker load -i cart-image.tar
 
       - name: Configure AWS credentials with OIDC
-        if: github.event_name != 'pull_request'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Log Docker in to Amazon ECR
-        if: github.event_name != 'pull_request'
         run: |
           aws ecr get-login-password --region "${AWS_REGION}" \
             | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
       - name: Push Cart Docker image to Amazon ECR
-        if: github.event_name != 'pull_request'
-        run: docker push "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+        run: docker push "${{ needs.build-docker-image.outputs.image_uri }}"
 
+  deploy-dev:
+    needs: push-docker-image
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, roboshop]
+    outputs:
+      image_tag: ${{ needs.push-docker-image.outputs.image_tag }}
+      image_uri: ${{ needs.push-docker-image.outputs.image_uri }}
+    steps:
       - name: Mock Dev deployment
-        if: github.event_name != 'pull_request'
         run: |
           echo "Mock Dev deployment for cart"
-          echo "Image: ${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          echo "Image tag: ${{ needs.push-docker-image.outputs.image_tag }}"
+          echo "Image: ${{ needs.push-docker-image.outputs.image_uri }}"
+          echo "Kubernetes deployment is not implemented yet."
+
+  deploy-qa:
+    needs: deploy-dev
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, roboshop]
+    outputs:
+      image_tag: ${{ needs.deploy-dev.outputs.image_tag }}
+      image_uri: ${{ needs.deploy-dev.outputs.image_uri }}
+    steps:
+      - name: Mock QA deployment
+        run: |
+          echo "Mock QA deployment for cart"
+          echo "Image tag: ${{ needs.deploy-dev.outputs.image_tag }}"
+          echo "Image: ${{ needs.deploy-dev.outputs.image_uri }}"
+          echo "Kubernetes deployment is not implemented yet."
+
+  deploy-prod:
+    needs: deploy-qa
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, roboshop]
+    steps:
+      - name: Mock Prod deployment
+        run: |
+          echo "Mock Prod deployment for cart"
+          echo "Image tag: ${{ needs.deploy-qa.outputs.image_tag }}"
+          echo "Image: ${{ needs.deploy-qa.outputs.image_uri }}"
           echo "Kubernetes deployment is not implemented yet."
