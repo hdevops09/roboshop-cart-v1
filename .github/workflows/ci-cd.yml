@@ -1,0 +1,70 @@
+name: Cart CI/CD
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: 241227969816.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: cart
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  ci-cd:
+    runs-on: [self-hosted, roboshop]
+    steps:
+      - name: Check out Cart application code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run unit tests
+        run: |
+          if node -e "const pkg=require('./package.json'); process.exit(pkg.scripts && pkg.scripts.test ? 0 : 1)"; then
+            npm test
+          else
+            echo "No unit tests are defined in package.json. Skipping unit tests."
+          fi
+
+      - name: Build Cart Docker image
+        run: |
+          docker build \
+            -t "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}" \
+            -f Dockerfile \
+            .
+
+      - name: Configure AWS credentials with OIDC
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log Docker in to Amazon ECR
+        if: github.event_name != 'pull_request'
+        run: |
+          aws ecr get-login-password --region "${AWS_REGION}" \
+            | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+
+      - name: Push Cart Docker image to Amazon ECR
+        if: github.event_name != 'pull_request'
+        run: docker push "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+
+      - name: Mock Dev deployment
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "Mock Dev deployment for cart"
+          echo "Image: ${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          echo "Kubernetes deployment is not implemented yet."
