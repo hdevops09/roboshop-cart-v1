@@ -118,12 +118,33 @@ jobs:
       image_tag: ${{ needs.push-docker-image.outputs.image_tag }}
       image_uri: ${{ needs.push-docker-image.outputs.image_uri }}
     steps:
-      - name: Mock Dev deployment
+      - name: Check out Cart application code
+        uses: actions/checkout@v4
+
+      - name: Set image metadata
+        id: meta
+        run: echo "tag=${{ needs.push-docker-image.outputs.image_tag }}" >> "${GITHUB_OUTPUT}"
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Add RoboShop Helm repository
+        run: helm repo add roboshop s3://rdbh3-helm/ --force-update
+
+      - name: Update Helm repositories
+        run: helm repo update
+
+      - name: Configure EKS kubeconfig
+        run: aws eks update-kubeconfig --name learn-eks --region "${AWS_REGION}"
+
+      - name: Deploy Cart chart to Dev
         run: |
-          echo "Mock Dev deployment for cart"
-          echo "Image tag: ${{ needs.push-docker-image.outputs.image_tag }}"
-          echo "Image: ${{ needs.push-docker-image.outputs.image_uri }}"
-          echo "Kubernetes deployment is not implemented yet."
+          helm upgrade -i cart roboshop/roboshop \
+            -f helm/dev.yaml \
+            --set image.tag=${{ steps.meta.outputs.tag }}
 
   deploy-qa:
     needs: deploy-dev
