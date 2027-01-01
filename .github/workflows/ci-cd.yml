@@ -143,6 +143,8 @@ jobs:
       - name: Deploy Cart chart to Dev
         run: |
           helm upgrade -i cart roboshop/roboshop \
+            --namespace roboshop \
+            --create-namespace \
             -f helm/dev.yaml \
             --set image.tag=${{ steps.meta.outputs.tag }}
 
